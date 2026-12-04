@@ -1,5 +1,8 @@
-# Local stack. `docker compose -f deploy/docker-compose.yml up -d` brings it up.
-# The credentials below are for this local, throwaway database only.
+# Whole stack: Postgres, queue server, two demo workers, Prometheus.
+#   docker compose -f deploy/docker-compose.yml up -d --build
+# Dashboard: http://127.0.0.1:7071/dashboard   Prometheus: http://127.0.0.1:9090
+# The Postgres credentials are for this local, throwaway database only.
+# Ports bind to 127.0.0.1: the API has no authentication.
 services:
   postgres:
     image: postgres:17
@@ -13,3 +16,27 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  queued:
+    build: ..
+    command: ["-grpc-addr", "0.0.0.0:7070", "-http-addr", "0.0.0.0:7071"]
+    environment:
+      QUEUE_STORE: postgres://queue:queue@postgres:5432/queue?sslmode=disable
+    ports: ["127.0.0.1:7070:7070", "127.0.0.1:7071:7071"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  worker:
+    build: ..
+    entrypoint: ["/usr/local/bin/worker-demo"]
+    command: ["-queue", "default", "-concurrency", "8"]
+    environment:
+      QUEUE_ADDR: queued:7070
+    deploy: { replicas: 2 }
+    depends_on: [queued]
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+    depends_on: [queued]

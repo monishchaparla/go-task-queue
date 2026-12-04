@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>go-task-queue dashboard</title>
+<meta name="color-scheme" content="light dark">
+<style>
+  :root { --bg:#fafaf7; --fg:#1c1d1f; --muted:#5a5e66; --line:#d9d9d2; --card:#fff; --bad:#b42318; --mono: ui-monospace, Menlo, Consolas, monospace; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#121315; --fg:#ececea; --muted:#a2a6ad; --line:#2e3035; --card:#1a1b1e; --bad:#ff8a80; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+  main { max-width:64rem; margin:0 auto; padding:1.5rem 1rem 3rem; }
+  h1 { font-size:1.4rem; margin:0 0 .25rem; }
+  h2 { font-size:1.05rem; margin:1.75rem 0 .5rem; }
+  .muted { color:var(--muted); }
+  .tiles { display:grid; gap:.75rem; grid-template-columns:repeat(auto-fit, minmax(9rem, 1fr)); }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:.5rem; padding:.75rem; }
+  .tile b { display:block; font:600 1.5rem/1.2 var(--mono); }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+  th, td { text-align:left; padding:.45rem .6rem; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.n { font-family:var(--mono); text-align:right; }
+  .err { color:var(--bad); font-family:var(--mono); font-size:.85rem; white-space:pre-wrap; word-break:break-word; }
+  #status { font-family:var(--mono); font-size:.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>go-task-queue</h1>
+  <p class="muted">Live from <code>/v1/stats</code> and <code>/v1/dead</code>, refreshed every 2 s. <span id="status" role="status"></span></p>
+
+  <h2>This server since start</h2>
+  <div class="tiles" id="tiles"></div>
+
+  <h2>Depth by queue and state</h2>
+  <table>
+    <thead><tr><th scope="col">Queue</th><th scope="col">Ready</th><th scope="col">Scheduled</th><th scope="col">Leased</th><th scope="col">Done</th><th scope="col">Dead</th><th scope="col">Oldest ready</th></tr></thead>
+    <tbody id="queues"></tbody>
+  </table>
+
+  <h2>Recent dead jobs</h2>
+  <table>
+    <thead><tr><th scope="col">Job</th><th scope="col">Queue</th><th scope="col">Attempts</th><th scope="col">Last error</th></tr></thead>
+    <tbody id="dead"></tbody>
+  </table>
+</main>
+<script>
+// All values are inserted with textContent, never innerHTML: queue names and
+// error messages come from clients.
+function cell(row, text, cls) { const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; row.appendChild(td); }
+function tile(parent, label, value) { const d = document.createElement('div'); d.className = 'tile'; const b = document.createElement('b'); b.textContent = value; d.appendChild(b); d.appendChild(document.createTextNode(label)); parent.appendChild(d); }
+let prev = null;
+async function refresh() {
+  const status = document.getElementById('status');
+  try {
+    const [stats, dead] = await Promise.all([fetch('/v1/stats').then(r => r.json()), fetch('/v1/dead?limit=20').then(r => r.json())]);
+    const t = stats.totals || {};
+    let rate = '–';
+    if (prev) { const dt = (stats.now_ms - prev.now_ms) / 1000; if (dt > 0) rate = ((t.acked - (prev.totals.acked || 0)) / dt).toFixed(1); }
+    prev = stats;
+    const tiles = document.getElementById('tiles'); tiles.replaceChildren();
+    tile(tiles, 'acked / s', rate);
+    for (const [k, label] of [['enqueued','enqueued'],['acked','acked'],['retried','retried'],['dead_lettered','dead-lettered'],['lease_expired','leases expired'],['stale_lease_rejected','stale acks rejected'],['enqueue_deduped','deduped enqueues']]) tile(tiles, label, t[k] ?? 0);
+    const qb = document.getElementById('queues'); qb.replaceChildren();
+    for (const q of stats.queues) { const tr = document.createElement('tr'); cell(tr, q.queue); for (const k of ['ready','scheduled','leased','done','dead']) cell(tr, q[k], 'n'); cell(tr, q.oldest_ready_age_seconds.toFixed(1) + ' s', 'n'); qb.appendChild(tr); }
+    if (!stats.queues.length) { const tr = document.createElement('tr'); cell(tr, 'No jobs yet.'); qb.appendChild(tr); }
+    const db = document.getElementById('dead'); db.replaceChildren();
+    for (const j of dead.jobs) { const tr = document.createElement('tr'); cell(tr, '#' + j.id, 'n'); cell(tr, j.queue); cell(tr, j.attempts + '/' + j.max_attempts, 'n'); cell(tr, j.last_error || '', 'err'); db.appendChild(tr); }
+    if (!dead.jobs.length) { const tr = document.createElement('tr'); cell(tr, 'Dead-letter queue is empty.'); db.appendChild(tr); }
+    status.textContent = 'updated ' + new Date().toLocaleTimeString();
+  } catch (e) { status.textContent = 'refresh failed: ' + e; }
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

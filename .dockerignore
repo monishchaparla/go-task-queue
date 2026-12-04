@@ -1,0 +1,7 @@
+.git
+.vercel
+.env*
+site
+bin
+chaos-out
+bench-out
