@@ -117,7 +117,7 @@ func (s *Store) Enqueue(ctx context.Context, p store.EnqueueParams) (int64, bool
 	var id int64
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO jobs (queue, payload, state, run_at, max_attempts, backoff_base_ms, backoff_cap_ms, idempotency_key)
-		VALUES ($1, $2, 'ready', COALESCE($3, now() + $4::float8 * interval '1 millisecond'), $5, $6, $7, $8)
+		VALUES ($1, COALESCE($2, ''::bytea), 'ready', COALESCE($3, now() + $4::float8 * interval '1 millisecond'), $5, $6, $7, $8)
 		ON CONFLICT (queue, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		RETURNING id`,
 		p.Queue, p.Payload, runAt, ms(p.Delay), p.MaxAttempts, ms(p.BackoffBase), ms(p.BackoffCap), key).Scan(&id)

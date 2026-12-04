@@ -462,6 +462,11 @@ func testStatsAndUnknownIDs(t *testing.T, s store.Store) {
 func testQueuesAreIsolated(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	enqueue(t, s, params("a"))
+	// A nil payload is valid (stored as empty); it must not hit NOT NULL.
+	empty := enqueue(t, s, store.EnqueueParams{Queue: "empty", MaxAttempts: 1})
+	if j := r(s.Get(ctx, empty)).must(t); len(j.Payload) != 0 {
+		t.Fatalf("empty payload came back as %q", j.Payload)
+	}
 	if got := r(s.Lease(ctx, "b", 10, time.Minute)).must(t); len(got) != 0 {
 		t.Fatalf("leased from the wrong queue: %+v", got)
 	}
