@@ -1,1 +1,6 @@
 .vercel
+.env*
+/bin/
+*.exe
+/chaos-out/
+/bench-out/
