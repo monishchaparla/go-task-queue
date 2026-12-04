@@ -134,16 +134,20 @@ func (s *Store) Enqueue(ctx context.Context, p store.EnqueueParams) (int64, bool
 }
 
 func (s *Store) Lease(ctx context.Context, queue string, n int, visibility time.Duration) ([]store.Job, error) {
+	// The claim is a MATERIALIZED CTE joined to the UPDATE. Written as
+	// "WHERE id IN (SELECT ... LIMIT n FOR UPDATE SKIP LOCKED)" the planner
+	// may re-run the subquery and claim more than n rows (the conformance
+	// suite caught Lease(n=1) returning 3 jobs in CI).
 	rows, err := s.pool.Query(ctx, `
-		UPDATE jobs SET state = 'leased', attempts = attempts + 1, lease_token = gen_random_uuid(),
-			lease_expires_at = now() + $3::float8 * interval '1 millisecond', updated_at = now()
-		WHERE id IN (
-			SELECT id FROM jobs
+		WITH picked AS MATERIALIZED (
+			SELECT id AS pick_id FROM jobs
 			WHERE queue = $1 AND state = 'ready' AND run_at <= now() AND attempts < max_attempts
 			ORDER BY run_at, id
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED)
-		AND state = 'ready'
+		UPDATE jobs SET state = 'leased', attempts = attempts + 1, lease_token = gen_random_uuid(),
+			lease_expires_at = now() + $3::float8 * interval '1 millisecond', updated_at = now()
+		FROM picked WHERE id = pick_id AND state = 'ready'
 		RETURNING `+jobCols+`, now()`, queue, n, ms(visibility))
 	if err != nil {
 		return nil, err
@@ -206,7 +210,7 @@ func (s *Store) Nack(ctx context.Context, id int64, token, reason string) (store
 	var res store.NackResult
 	var delayMs float64
 	err := s.pool.QueryRow(ctx, `
-		WITH d AS (
+		WITH d AS MATERIALIZED (
 			SELECT id, `+delayExpr+` AS delay_ms FROM jobs
 			WHERE id = $2 AND state = 'leased' AND lease_token::text = $3 FOR UPDATE)`+retrySQL,
 		reason, id, token).Scan(&res.State, &delayMs)
@@ -233,7 +237,7 @@ func (s *Store) Heartbeat(ctx context.Context, id int64, token string, extend ti
 
 func (s *Store) Reap(ctx context.Context, limit int) (store.ReapResult, error) {
 	rows, err := s.pool.Query(ctx, `
-		WITH d AS (
+		WITH d AS MATERIALIZED (
 			SELECT id, `+delayExpr+` AS delay_ms FROM jobs
 			WHERE state = 'leased' AND lease_expires_at < now()
 			ORDER BY lease_expires_at LIMIT $2
@@ -329,8 +333,9 @@ func (s *Store) Replay(ctx context.Context, id int64) error {
 
 func (s *Store) Purge(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM jobs WHERE id IN (
-			SELECT id FROM jobs WHERE state = 'done' AND finished_at < now() - $1::float8 * interval '1 millisecond'
-			LIMIT $2 FOR UPDATE SKIP LOCKED)`, ms(olderThan), limit)
+		WITH picked AS MATERIALIZED (
+			SELECT id AS pick_id FROM jobs WHERE state = 'done' AND finished_at < now() - $1::float8 * interval '1 millisecond'
+			LIMIT $2 FOR UPDATE SKIP LOCKED)
+		DELETE FROM jobs USING picked WHERE id = pick_id`, ms(olderThan), limit)
 	return int(tag.RowsAffected()), err
 }

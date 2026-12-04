@@ -127,6 +127,10 @@ func testCompetingConsumers(t *testing.T, s store.Store) {
 				if len(got) == 0 {
 					return
 				}
+				if len(got) > 7 {
+					errs <- fmt.Errorf("Lease(n=7) returned %d jobs", len(got))
+					return
+				}
 				mu.Lock()
 				for _, j := range got {
 					seen[j.ID]++
@@ -396,6 +400,9 @@ func testConcurrentReapers(t *testing.T, s store.Store) {
 				}
 				if rr.Requeued+rr.Dead == 0 {
 					return
+				}
+				if rr.Requeued+rr.Dead > 7 {
+					t.Errorf("Reap(limit=7) handled %d", rr.Requeued+rr.Dead)
 				}
 				mu.Lock()
 				total += rr.Requeued + rr.Dead
